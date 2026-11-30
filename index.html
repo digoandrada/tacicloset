@@ -376,6 +376,14 @@ async function claudeCall(c, merged, opts) {
   if (!text) throw { code: 'empty_completion' };
   return { text, truncated: stop === 'max_tokens' };
 }
+/* Gemini: cabecera x-goog-api-key; si la clave (formato AQ. o AIza) es rechazada, reintenta con ?key= */
+async function gFetch(model, key, body, signal) {
+  const base = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+  const r1 = await fetch(base, { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body) });
+  if (r1.status !== 401 && r1.status !== 403) return r1;
+  const r2 = await fetch(base + '?key=' + encodeURIComponent(key), { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return r2.ok || r2.status !== 401 ? r2 : r1;
+}
 async function geminiCall(c, merged, opts) {
   const contents = [];
   for (let i = 0; i < merged.length; i++) {
@@ -385,7 +393,7 @@ async function geminiCall(c, merged, opts) {
   }
   const model = c.gtext || 'gemini-3.1-flash-lite';
   let res;
-  try { res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', { method: 'POST', signal: opts.signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': c.gkey }, body: JSON.stringify({ contents }) }); }
+  try { res = await gFetch(model, c.gkey, { contents }, opts.signal); }
   catch (e) { throw { code: e && e.name === 'AbortError' ? 'cancelled' : 'upstream_error' }; }
   if (!res.ok) { let msg = ''; try { msg = (await res.json()).error.message; } catch {} throw { code: httpErr(res.status), message: msg }; }
   const j = await res.json(); const cand = (j.candidates || [])[0] || {};
@@ -434,7 +442,7 @@ async function genImage(prompt, blobs, signal) {
   const parts = [{ text: prompt }];
   for (const b of blobs) { const png = b.type === 'image/png'; parts.push({ inline_data: { mime_type: png ? 'image/png' : 'image/jpeg', data: await toB64(b, 1280, png ? 'image/png' : 'image/jpeg') } }); }
   let res;
-  try { res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(c.gimg || 'gemini-3.1-flash-image') + ':generateContent', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': c.gkey }, body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '3:4' } } }) }); }
+  try { res = await gFetch(c.gimg || 'gemini-3.1-flash-image', c.gkey, { contents: [{ role: 'user', parts }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '3:4' } } }, signal); }
   catch (e) { throw { code: e && e.name === 'AbortError' ? 'cancelled' : 'upstream_error' }; }
   if (!res.ok) { let msg = ''; try { msg = (await res.json()).error.message; } catch {} if (res.status === 429 && /free_tier|limit: 0/i.test(msg)) throw { code: 'img_paid' }; throw { code: httpErr(res.status), message: msg }; }
   const j = await res.json(); const ps = (((j.candidates || [])[0] || {}).content || {}).parts || [];
@@ -641,6 +649,7 @@ const I18N = (() => {
     copied: ['Copiado', 'Copiado', 'Copied'],
     copyManual: ['No se pudo copiar; ábrelas en «Ver instrucciones».', 'Não foi possível copiar; abra em «Ver instruções».', 'Could not copy; open “See instructions”.'],
     tryPromptTxt: ['Prueba virtual. En la imagen, a la izquierda está la persona y a la derecha {n} prendas numeradas. Genera UNA foto realista de la MISMA persona (misma cara, pelo, tono de piel, cuerpo, postura, encuadre y fondo) llevando TODAS estas prendas juntas como un solo conjunto, en lugar de su ropa actual:\n{list}\nRespeta el color, estampado, tejido, corte y largo reales de cada prenda; caída y arrugas naturales; calzado en los pies, bolso en la mano o al hombro. No añadas otras prendas ni texto. Devuelve solo la imagen, formato vertical 3:4.', 'Prova virtual. Na imagem, à esquerda está a pessoa e à direita {n} peças numeradas. Gere UMA foto realista da MESMA pessoa (mesmo rosto, cabelo, tom de pele, corpo, postura, enquadramento e fundo) usando TODAS estas peças juntas como um único conjunto, no lugar da roupa atual:\n{list}\nRespeite cor, estampa, tecido, corte e comprimento reais de cada peça; caimento e dobras naturais; calçado nos pés, bolsa na mão ou no ombro. Não adicione outras peças nem texto. Devolva só a imagem, formato vertical 3:4.', "Virtual try-on. In the image, the person is on the left and {n} numbered items are on the right. Generate ONE realistic photo of the SAME person (same face, hair, skin tone, body, pose, framing and background) wearing ALL these items together as one outfit, instead of their current clothes:\n{list}\nKeep each item's real colour, pattern, fabric, cut and length; natural drape and folds; shoes on feet, bag in hand or on shoulder. Do not add other items or text. Return only the image, vertical 3:4."],
+    keySaved: ['Clave guardada en este iPhone. IA activada.', 'Chave salva neste iPhone. IA ativada.', 'Key saved on this iPhone. AI enabled.'], noKeyYet: ['Sin clave: pega tu clave y pulsa «Guardar y probar».', 'Sem chave: cole sua chave e toque «Salvar e testar».', 'No key: paste your key and tap “Save and test”.'], configureAI: ['Configurar la IA', 'Configurar a IA', 'Set up AI'],
     pickOne: ['Selecciona al menos una prenda o foto.', 'Selecione pelo menos uma peça ou foto.', 'Select at least one item or photo.']
   };
   const out = { es: {}, pt: {}, en: {} };
@@ -1574,6 +1583,9 @@ async function tryOnResult(id) {
 }
 
 /* ================= ESTILISTA (chat) ================= */
+function aiSetupSheet() {
+  openSheet(`${sheetHead(t('aiSection'))}<p>${esc(S.env === 'device' ? t('aiNeedKey') : t('aiUnavailable'))}</p>${S.env === 'device' ? `<button class="btn pri block" id="aiGo">${esc(t('configureAI'))}</button>` : ''}`, b => { if ($('#aiGo', b)) $('#aiGo', b).onclick = () => { closeSheet(); settingsPage(); setTimeout(() => { const k = $('#kProv'); if (k) k.scrollIntoView({ block: 'center' }); }, 300); }; });
+}
 function chatPage() {
   let imgBlob = null;
   openPage({ title: t('stylistChat'), action: `<button class="btn sm ghost" id="chClr">${esc(t('clear'))}</button>`, body: `<div class="chat" id="chBox"></div><div class="chips" style="margin-top:10px">${['q1', 'q2', 'q3', 'q4'].map(k => `<button class="chip" data-q="${k}">${esc(t(k))}</button>`).join('')}</div>`,
@@ -1582,7 +1594,7 @@ function chatPage() {
     const node = m => { const div = document.createElement('div'); div.className = 'msg ' + (m.r === 'u' ? 'u' : 'a'); const ids = []; div.textContent = String(m.c || '').replace(/\[\[([A-Za-z0-9_-]+)\]\]/g, (_, id) => { if (S.items[id]) { ids.push(id); return '«' + itemName(S.items[id]) + '»'; } return ''; }); if (ids.length) { const th = document.createElement('div'); th.className = 'thumbs'; th.innerHTML = [...new Set(ids)].map(id => `<button class="tile" data-item="${esc(id)}">${itemImg(S.items[id])}</button>`).join(''); div.appendChild(th); } return div; };
     const draw = () => { box.innerHTML = ''; if (!S.chat.length) box.appendChild(node({ r: 'a', c: t('chatHello') })); S.chat.forEach(m => box.appendChild(node(m))); el.scrollTop = el.scrollHeight; };
     const send = async text => {
-      if (!sample) { toast(S.env === 'device' ? t('aiNeedKey') : t('aiUnavailable')); return; }
+      if (!sample) { aiSetupSheet(); return; }
       text = (text || '').trim(); if (!text && !imgBlob) return; const img = imgBlob; imgBlob = null; $('#chImg', el).textContent = '';
       S.chat.push({ r: 'u', c: (text || t('whatThink')) + (img ? ' ' + t('photoTag') : '') }); $('#chIn', el).value = ''; draw();
       const bubble = document.createElement('div'); bubble.className = 'msg a'; bubble.innerHTML = thinking(); box.appendChild(bubble); el.scrollTop = el.scrollHeight;
@@ -1737,6 +1749,7 @@ function settingsPage() {
   <div class="card"><h3>Claude (Anthropic)</h3><p class="small muted">${esc(t('claudeUse'))}</p>
     <label class="f" for="kC">${esc(t('apiKey'))}</label><input id="kC" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(c.key || '')}" placeholder="sk-ant-...">
     <div class="two"><div><label class="f" for="kCm">${esc(t('modelMain'))}</label><input id="kCm" type="text" autocapitalize="off" value="${esc(c.model || 'claude-sonnet-5-5')}"></div><div><label class="f" for="kCq">${esc(t('modelQuick'))}</label><input id="kCq" type="text" autocapitalize="off" value="${esc(c.quick || 'claude-haiku-5-5')}"></div></div></div>
+  <p class="small" id="kState" style="font-weight:600;color:var(--ac)">${esc(hasAnyKey(c) ? t('keySaved') : t('noKeyYet'))}</p>
   <div class="row"><button class="btn pri" id="kSave">${esc(t('saveTest'))}</button><button class="btn ghost" id="kDel">${esc(t('removeKey'))}</button></div><div id="kMsg" class="small muted" style="margin-top:6px"></div>` : ''}
   <div class="sec"><h2>${esc(t('data'))}</h2></div>
   <p class="small muted">${esc(S.mode !== 'db' ? t('storageLocal') : S.env === 'device' ? t('storageDevice') : t('storageDb'))}</p>
@@ -1748,12 +1761,14 @@ function settingsPage() {
     $('#sLang', el).onclick = e => { const x = e.target.closest('[data-l]'); if (!x) return; lang = x.dataset.l; $$('#sLang button', el).forEach(y => y.classList.toggle('on', y === x)); };
     $('#sTheme', el).onclick = e => { const x = e.target.closest('[data-th]'); if (!x) return; theme = x.dataset.th; $$('#sTheme button', el).forEach(y => y.classList.toggle('on', y === x)); applyTheme(theme); };
     if ($('#sLoc', el)) $('#sLoc', el).onclick = () => locationSheet(loc => { $('#sLoc', el).innerHTML = ICON.pin2 + ' ' + esc(loc.name); });
-    $('#sSave', el).onclick = async () => { Object.assign(p, { lang, theme, name: $('#sName', el).value.trim(), cur: $('#sCur', el).value, style: $('#sStyle', el).value.trim(), autoBg: $('#sBg', el).checked }); await saveProfile(); applyTheme(); homeSugs = null; closePage(); renderTabs(); toast(t('saved')); };
+    $('#sSave', el).onclick = async () => { storeKeys(); Object.assign(p, { lang, theme, name: $('#sName', el).value.trim(), cur: $('#sCur', el).value, style: $('#sStyle', el).value.trim(), autoBg: $('#sBg', el).checked }); await saveProfile(); applyTheme(); homeSugs = null; closePage(); renderTabs(); toast(t('saved')); };
+    const readKeys = () => { const cl = v => String(v || '').replace(/[\s"'“”‘’]/g, ''); return { prov: $('#kProv', el).value, key: cl($('#kC', el).value), model: $('#kCm', el).value.trim(), quick: $('#kCq', el).value.trim(), gkey: cl($('#kG', el).value), gimg: $('#kGi', el).value.trim(), gtext: $('#kGt', el).value.trim(), okey: cl($('#kO', el).value), omodel: $('#kOm', el).value }; };
+    const storeKeys = () => { if (!$('#kG', el)) return; const cfg = readKeys(); try { localStorage.setItem(API_LS, JSON.stringify(cfg)); } catch { toast(t('saveErr')); } setupApiAI(); homeSugs = null; const st = $('#kState', el); if (st) st.textContent = hasAnyKey(cfg) ? t('keySaved') : t('keyRemoved'); return cfg; };
+    if ($('#kG', el)) ['kG', 'kO', 'kC', 'kGt', 'kGi', 'kCm', 'kCq'].forEach(i => { $('#' + i, el).addEventListener('change', storeKeys); $('#' + i, el).addEventListener('blur', storeKeys); }), ['kProv', 'kOm'].forEach(i => $('#' + i, el).addEventListener('change', storeKeys));
     if ($('#kSave', el)) {
       $('#kSave', el).onclick = async () => {
-        const cfg = { prov: $('#kProv', el).value, key: $('#kC', el).value.trim(), model: $('#kCm', el).value.trim(), quick: $('#kCq', el).value.trim(), gkey: $('#kG', el).value.trim(), gimg: $('#kGi', el).value.trim(), gtext: $('#kGt', el).value.trim(), okey: $('#kO', el).value.trim(), omodel: $('#kOm', el).value };
-        try { localStorage.setItem(API_LS, JSON.stringify(cfg)); } catch {}
-        setupApiAI(); const m = $('#kMsg', el); const out = [];
+        const cfg = storeKeys();
+        const m = $('#kMsg', el); const out = [];
         m.innerHTML = thinking();
         if (cfg.key) { try { await claudeCall(cfg, [{ role: 'user', content: 'Reply OK' }], {}); out.push('Claude ✓'); } catch (e) { out.push('Claude ✗ ' + aiErr(e)); } }
         if (cfg.gkey) { try { await geminiCall(cfg, [{ role: 'user', content: 'Reply OK' }], {}); out.push('Gemini ✓'); } catch (e) { out.push('Gemini ✗ ' + aiErr(e)); } }

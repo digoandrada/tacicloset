@@ -64,8 +64,10 @@ A) Google Gemini — gratis, sin tarjeta (recomendado)
    1. Entra en https://aistudio.google.com con tu cuenta de Google.
    2. Menú "Get API key" > "Create API key" > copia la clave (empieza por "AQ." o por "AIza"; ambas valen).
       NO actives facturación si quieres que sea gratis.
-   3. En la app: Ajustes > Inteligencia artificial > Proveedor: Google Gemini >
-      pega la clave en "Google Gemini" > Guardar y probar (debe salir "Gemini ✓").
+   3. En la app: Ajustes > baja hasta "Inteligencia artificial" > Proveedor: Google Gemini >
+      pega la clave en el campo "Clave API" de la tarjeta Google Gemini >
+      pulsa "Guardar y probar" (debajo de las tarjetas). Debe salir "Gemini ✓" y
+      el texto "Clave guardada en este iPhone. IA activada".
    Activa: reconocer prendas, estilista, ideas con IA, color personal, silueta y maleta.
    Límites diarios de uso; Google puede usar los datos del nivel gratuito para mejorar sus productos.
 
@@ -90,7 +92,7 @@ D) De pago (opcional): facturación en Gemini = prueba virtual automática;
 ACTUALIZAR LA APP
 ====================================================================
 1. En GitHub: Add file > Upload files > sube el nuevo index.html (sustituye) > Commit.
-2. Abre sw.js en GitHub (lápiz) y cambia VERSION (p. ej. 2.1.0 -> 2.1.1) > Commit.
+2. Abre sw.js en GitHub (lápiz) y cambia VERSION (p. ej. 2.1.2 -> 2.1.3) > Commit.
 3. GitHub Pages / Netlify publican solos en 1–3 minutos.
 4. En el iPhone: cerrar la app y abrirla 2 veces. Los datos no se pierden.
 
