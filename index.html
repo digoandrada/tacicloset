@@ -336,8 +336,11 @@ async function initStore() {
 /* ================= IA: claves propias (app instalada) ================= */
 const API_LS = 'taci_api';
 function apiCfg() { try { return JSON.parse(localStorage.getItem(API_LS) || '{}'); } catch { return {}; } }
-function setupApiAI() { const c = apiCfg(); if (c.key || c.gkey) { sample = apiSample(); imgOK = true; imgMax = 5; } else { sample = null; imgOK = false; } }
-const canTryOn = () => S.env === 'device' && !!apiCfg().gkey;
+const hasAnyKey = c => !!(c.key || c.gkey || c.okey);
+function setupApiAI() { const c = apiCfg(); if (hasAnyKey(c)) { sample = apiSample(); imgOK = true; imgMax = 5; } else { sample = null; imgOK = false; } }
+const canTryOn = () => S.env === 'device';
+const canAutoTry = () => S.env === 'device' && !!apiCfg().gkey;
+function provOrder(c) { const pref = c.prov || 'gemini'; const all = ['gemini', 'openrouter', 'claude']; return [pref, ...all.filter(x => x !== pref)].filter(p => (p === 'gemini' && c.gkey) || (p === 'openrouter' && c.okey) || (p === 'claude' && c.key)); }
 function dataURLtoBlob(u) { try { const [h, b64] = u.split(','); const mime = (h.match(/data:([^;]+)/) || [])[1] || 'image/jpeg'; const bin = atob(b64); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type: mime }); } catch { return null; } }
 async function toB64(blob, max = 1568, type = 'image/jpeg') {
   const im = await loadImage(blob); const w = im.naturalWidth, h = im.naturalHeight, k = Math.min(1, max / Math.max(w, h));
@@ -391,12 +394,35 @@ async function geminiCall(c, merged, opts) {
   if (opts.onText) opts.onText({ text, delta: text });
   return { text, truncated: cand.finishReason === 'MAX_TOKENS' };
 }
+async function openrouterCall(c, merged, opts) {
+  if (!c.omodel) throw { code: 'bad_model', message: 'OpenRouter: elige un modelo gratuito en Ajustes' };
+  const msgs = [];
+  for (let i = 0; i < merged.length; i++) {
+    const m = merged[i];
+    if (i === merged.length - 1 && opts.images && opts.images.length) { const parts = [{ type: 'text', text: m.content }]; for (const b of [...opts.images].slice(0, 4)) parts.push({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + await toB64(b, 1280) } }); msgs.push({ role: 'user', content: parts }); }
+    else msgs.push({ role: m.role, content: m.content });
+  }
+  let res;
+  try { res = await fetch('https://openrouter.ai/api/v1/chat/completions', { method: 'POST', signal: opts.signal, headers: { 'content-type': 'application/json', 'authorization': 'Bearer ' + c.okey, 'X-Title': 'TaciCloset' }, body: JSON.stringify({ model: c.omodel, messages: msgs }) }); }
+  catch (e) { throw { code: e && e.name === 'AbortError' ? 'cancelled' : 'upstream_error' }; }
+  if (!res.ok) { let msg = ''; try { msg = (await res.json()).error.message; } catch {} throw { code: httpErr(res.status === 402 ? 429 : res.status), message: msg }; }
+  const j = await res.json(); const ch = (j.choices || [])[0] || {}; const ct = ch.message ? ch.message.content : '';
+  const text = Array.isArray(ct) ? ct.map(p => p.text || '').join('') : String(ct || '');
+  if (!text) throw { code: 'empty_completion', message: j.error ? j.error.message : '' };
+  if (opts.onText) opts.onText({ text, delta: text });
+  return { text, truncated: ch.finish_reason === 'length' };
+}
+async function openrouterFreeModels(okey) {
+  const r = await fetch('https://openrouter.ai/api/v1/models', { headers: okey ? { authorization: 'Bearer ' + okey } : {} }); const j = await r.json();
+  return (j.data || []).filter(m => m.pricing && +m.pricing.prompt === 0 && +m.pricing.completion === 0 && ((m.architecture || {}).input_modalities || []).includes('image')).map(m => ({ id: m.id, name: m.name || m.id }));
+}
 function apiSample() {
   const call = async (input, opts = {}) => {
-    const c = apiCfg(); if (!c.key && !c.gkey) throw { code: 'no_key' };
+    const c = apiCfg(); const order = provOrder(c); if (!order.length) throw { code: 'no_key' };
     const msgs = (typeof input === 'string' ? [{ role: 'user', content: input }] : input).map(m => ({ role: m.role, content: String(m.content) }));
     const merged = []; for (const m of msgs) { const last = merged[merged.length - 1]; if (last && last.role === m.role) last.content += '\n\n' + m.content; else merged.push({ ...m }); }
-    return c.key ? claudeCall(c, merged, opts) : geminiCall(c, merged, opts);
+    const p = order[0];
+    return p === 'claude' ? claudeCall(c, merged, opts) : p === 'openrouter' ? openrouterCall(c, merged, opts) : geminiCall(c, merged, opts);
   };
   call.json = async (input, opts = {}) => { const add = '\n\nReply with only the JSON value, no other text.'; const inp = typeof input === 'string' ? input + add : input; const { text } = await call(inp, { ...opts, onText: undefined }); return parseLooseJSON(text); };
   call.limits = async () => ({ maxPromptBytes: 262144, images: { maxCount: 5 } });
@@ -410,7 +436,7 @@ async function genImage(prompt, blobs, signal) {
   let res;
   try { res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(c.gimg || 'gemini-3.1-flash-image') + ':generateContent', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': c.gkey }, body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '3:4' } } }) }); }
   catch (e) { throw { code: e && e.name === 'AbortError' ? 'cancelled' : 'upstream_error' }; }
-  if (!res.ok) { let msg = ''; try { msg = (await res.json()).error.message; } catch {} throw { code: httpErr(res.status), message: msg }; }
+  if (!res.ok) { let msg = ''; try { msg = (await res.json()).error.message; } catch {} if (res.status === 429 && /free_tier|limit: 0/i.test(msg)) throw { code: 'img_paid' }; throw { code: httpErr(res.status), message: msg }; }
   const j = await res.json(); const ps = (((j.candidates || [])[0] || {}).content || {}).parts || [];
   const im = ps.map(p => p.inlineData || p.inline_data).find(Boolean);
   if (!im) throw { code: 'no_image', message: ps.map(p => p.text || '').join(' ').slice(0, 200) };
@@ -422,6 +448,7 @@ function aiErr(e) {
   if (c === 'rate_limited') return t('aiRate');
   if (c === 'bad_key' || c === 'no_key') return t('aiKey');
   if (c === 'no_gkey') return t('needGemini');
+  if (c === 'img_paid') return t('imgPaid');
   if (c === 'bad_model') return t('aiModel');
   if (c === 'no_image') return t('noImageOut') + (e.message ? ' (' + e.message + ')' : '');
   if (c === 'cancelled') return '';
@@ -577,9 +604,9 @@ const I18N = (() => {
     language: ['Idioma', 'Idioma', 'Language'], theme: ['Apariencia', 'Aparência', 'Appearance'], th_auto: ['Automático', 'Automático', 'Automatic'], th_light: ['Claro', 'Claro', 'Light'], th_dark: ['Oscuro', 'Escuro', 'Dark'], yourName: ['Tu nombre', 'Seu nome', 'Your name'], currency: ['Moneda', 'Moeda', 'Currency'],
     myStyle: ['Mi estilo y particularidades', 'Meu estilo e particularidades', 'My style and particulars'], myStylePh: ['Ej.: prefiero tonos neutros, no uso tacones altos…', 'Ex.: prefiro tons neutros, não uso salto alto…', 'E.g. I prefer neutrals, no high heels…'], autoBg: ['Quitar el fondo automáticamente al añadir prendas', 'Remover o fundo automaticamente ao adicionar peças', 'Remove background automatically when adding items'],
     aiSection: ['Inteligencia artificial', 'Inteligência artificial', 'Artificial intelligence'],
-    aiKeyHelp: ['Opcional. Las claves se guardan solo en este iPhone y cada uso se cobra en tu cuenta del proveedor. Con una sola clave de Gemini funcionan todas las funciones de IA.', 'Opcional. As chaves ficam só neste iPhone e cada uso é cobrado na sua conta do provedor. Com uma única chave do Gemini funcionam todas as funções de IA.', 'Optional. Keys stay on this iPhone and each use is billed to your provider account. A single Gemini key enables every AI feature.'],
-    claudeUse: ['Reconocer prendas, estilista, color, silueta y maleta (si está, tiene prioridad para texto). Clave en platform.claude.com.', 'Reconhecer peças, estilista, cores, silhueta e mala (se houver, tem prioridade para texto). Chave em platform.claude.com.', 'Item recognition, stylist, colour, fit and packing (takes priority for text if present). Key at platform.claude.com.'],
-    geminiUse: ['Prueba virtual y avatar (imagen). También sirve para el resto si no hay clave de Claude. Clave en aistudio.google.com.', 'Prova virtual e avatar (imagem). Também serve para o resto se não houver chave do Claude. Chave em aistudio.google.com.', 'Virtual try-on and avatar (image). Also covers the rest if there is no Claude key. Key at aistudio.google.com.'],
+    aiKeyHelp: ['Opcional. Gratis: Google Gemini (sin tarjeta, con límites diarios) u OpenRouter (modelos gratuitos). Las claves se guardan solo en este iPhone.', 'Opcional. Grátis: Google Gemini (sem cartão, com limites diários) ou OpenRouter (modelos gratuitos). As chaves ficam só neste iPhone.', 'Optional. Free: Google Gemini (no card, daily limits) or OpenRouter (free models). Keys stay on this iPhone.'],
+    claudeUse: ['De pago (crédito prepago). Clave en platform.claude.com.', 'Pago (crédito pré-pago). Chave em platform.claude.com.', 'Paid (prepaid credit). Key at platform.claude.com.'],
+    geminiUse: ['Gratis sin tarjeta para reconocer prendas, estilista, ideas, color, silueta y maleta (límites diarios). La prueba virtual automática necesita activar facturación; si no, usa el modo gratis con la app Gemini. Clave en aistudio.google.com.', 'Grátis sem cartão para reconhecer peças, estilista, ideias, cores, silhueta e mala (limites diários). A prova virtual automática exige ativar faturamento; senão, use o modo grátis com o app Gemini. Chave em aistudio.google.com.', 'Free without a card for item recognition, stylist, ideas, colour, fit and packing (daily limits). Automatic try-on needs billing; otherwise use the free mode with the Gemini app. Key at aistudio.google.com.'],
     apiKey: ['Clave API', 'Chave de API', 'API key'], modelMain: ['Modelo principal', 'Modelo principal', 'Main model'], modelQuick: ['Modelo rápido', 'Modelo rápido', 'Quick model'], modelImage: ['Modelo de imagen', 'Modelo de imagem', 'Image model'], modelText: ['Modelo de texto', 'Modelo de texto', 'Text model'],
     saveTest: ['Guardar y probar', 'Salvar e testar', 'Save and test'], removeKey: ['Quitar claves', 'Remover chaves', 'Remove keys'], keyRemoved: ['Sin claves: IA desactivada.', 'Sem chaves: IA desativada.', 'No keys: AI disabled.'],
     aiKey: ['Clave API ausente o no válida.', 'Chave de API ausente ou inválida.', 'API key missing or invalid.'], aiModel: ['Ese modelo no existe o no está disponible para tu clave.', 'Esse modelo não existe ou não está disponível para sua chave.', 'Model not found or not available for your key.'], aiOff: ['La IA no está permitida aquí.', 'A IA não está permitida aqui.', 'AI is not allowed here.'], aiRate: ['Demasiadas peticiones o límite alcanzado. Prueba más tarde.', 'Muitas solicitações ou limite atingido. Tente mais tarde.', 'Too many requests or limit reached. Try later.'], aiImg: ['No se pudo leer la imagen.', 'Não foi possível ler a imagem.', 'Could not read the image.'], aiJson: ['Respuesta de la IA en formato inesperado. Repite.', 'Resposta da IA em formato inesperado. Repita.', 'Unexpected AI reply format. Try again.'], aiFail: ['Fallo de conexión con la IA.', 'Falha de conexão com a IA.', 'AI connection failed.'],
@@ -589,6 +616,31 @@ const I18N = (() => {
     badJson: ['El archivo no es una copia válida.', 'O arquivo não é uma cópia válida.', 'Not a valid backup file.'], imported: ['{n} prendas importadas', '{n} peças importadas', '{n} items imported'], wipe: ['Borrar todos mis datos', 'Apagar todos os meus dados', 'Delete all my data'], wipeConfirm: ['Toca otra vez: se borrará todo', 'Toque de novo: tudo será apagado', 'Tap again: everything will be deleted'],
     about: ['TaciCloset 2.0 · 30/11/2026 · armario digital privado.', 'TaciCloset 2.0 · 30/11/2026 · armário digital privado.', 'TaciCloset 2.0 · 30/11/2026 · private digital closet.'],
     close: ['Cerrar', 'Fechar', 'Close'], localMode: ['modo local', 'modo local', 'local mode'], syncErr: ['error al guardar', 'erro ao salvar', 'save error'], saveErr: ['No se pudo guardar.', 'Não foi possível salvar.', 'Could not save.'], quota: ['Almacenamiento lleno.', 'Armazenamento cheio.', 'Storage full.'], storageFull: ['El almacenamiento local está lleno.', 'O armazenamento local está cheio.', 'Local storage is full.'], dbUnreach: ['No se pudo abrir tus datos; modo local.', 'Não foi possível abrir seus dados; modo local.', 'Could not open your data; local mode.'],
+    aiProvider: ['Proveedor de IA para textos y reconocimiento', 'Provedor de IA para textos e reconhecimento', 'AI provider for text and recognition'],
+    freeLimits: ['gratis con límites', 'grátis com limites', 'free with limits'],
+    freeModels: ['modelos gratis', 'modelos grátis', 'free models'],
+    paid: ['de pago', 'pago', 'paid'],
+    recommended: ['recomendado', 'recomendado', 'recommended'],
+    openrouterUse: ['Alternativa gratis si Gemini no está disponible en tu país: crea cuenta en openrouter.ai, crea una clave y elige un modelo gratuito con visión (máx. ~50 peticiones/día sin saldo).', 'Alternativa grátis se o Gemini não estiver disponível no seu país: crie conta em openrouter.ai, crie uma chave e escolha um modelo gratuito com visão (máx. ~50 pedidos/dia sem saldo).', 'Free alternative if Gemini is unavailable in your country: sign up at openrouter.ai, create a key and pick a free vision model (about 50 requests/day without credit).'],
+    freeModel: ['Modelo gratuito', 'Modelo gratuito', 'Free model'],
+    findFree: ['Buscar gratis', 'Buscar grátis', 'Find free'],
+    freeFound: ['{n} modelos gratuitos con visión encontrados.', '{n} modelos gratuitos com visão encontrados.', '{n} free vision models found.'],
+    tryFreeInfo: ['Modo gratis: la app prepara una imagen con tu avatar y las prendas y unas instrucciones para la app Gemini (gratis con límites diarios). Luego añades el resultado aquí.', 'Modo grátis: o app prepara uma imagem com seu avatar e as peças e instruções para o app Gemini (grátis com limites diários). Depois adicione o resultado aqui.', 'Free mode: the app prepares an image with your avatar and items plus instructions for the Gemini app (free with daily limits). Then add the result here.'],
+    tryFree: ['Prueba gratis con la app Gemini', 'Prova grátis com o app Gemini', 'Free try-on with the Gemini app'],
+    generateAuto: ['Generar automático', 'Gerar automático', 'Generate automatically'],
+    imgPaid: ['Tu clave de Gemini no tiene facturación activada: la generación automática de imágenes no es gratuita. Usa «Prueba gratis con la app Gemini».', 'Sua chave do Gemini não tem faturamento ativado: a geração automática de imagens não é gratuita. Use «Prova grátis com o app Gemini».', 'Your Gemini key has no billing: automatic image generation is not free. Use “Free try-on with the Gemini app”.'],
+    copyPrompt: ['Copiar instrucciones', 'Copiar instruções', 'Copy instructions'],
+    shareImage: ['Compartir / guardar imagen', 'Compartilhar / salvar imagem', 'Share / save image'],
+    tf1: ['Copia las instrucciones y guarda o comparte la imagen preparada.', 'Copie as instruções e salve ou compartilhe a imagem preparada.', 'Copy the instructions and save or share the prepared image.'],
+    tf2: ['Abre la app Gemini (o la web) con tu cuenta de Google:', 'Abra o app Gemini (ou o site) com sua conta Google:', 'Open the Gemini app (or website) with your Google account:'],
+    tf3: ['Adjunta la imagen, pega las instrucciones y envía. Si te deja elegir, usa la opción de crear imágenes.', 'Anexe a imagem, cole as instruções e envie. Se puder escolher, use a opção de criar imagens.', 'Attach the image, paste the instructions and send. If offered, choose the create-image option.'],
+    tf4: ['Guarda la imagen resultante en Fotos y pulsa «Añadir resultado».', 'Salve a imagem resultante em Fotos e toque «Adicionar resultado».', 'Save the resulting image to Photos and tap “Add result”.'],
+    seePrompt: ['Ver instrucciones', 'Ver instruções', 'See instructions'],
+    tfNote: ['El uso gratuito de la app Gemini tiene límites diarios y sus condiciones las fija Google. Tu foto se envía a Google al hacerlo.', 'O uso gratuito do app Gemini tem limites diários e as condições são definidas pelo Google. Sua foto é enviada ao Google ao fazer isso.', 'Free use of the Gemini app has daily limits and Google sets its terms. Your photo is sent to Google when you do this.'],
+    addResult: ['Añadir resultado', 'Adicionar resultado', 'Add result'],
+    copied: ['Copiado', 'Copiado', 'Copied'],
+    copyManual: ['No se pudo copiar; ábrelas en «Ver instrucciones».', 'Não foi possível copiar; abra em «Ver instruções».', 'Could not copy; open “See instructions”.'],
+    tryPromptTxt: ['Prueba virtual. En la imagen, a la izquierda está la persona y a la derecha {n} prendas numeradas. Genera UNA foto realista de la MISMA persona (misma cara, pelo, tono de piel, cuerpo, postura, encuadre y fondo) llevando TODAS estas prendas juntas como un solo conjunto, en lugar de su ropa actual:\n{list}\nRespeta el color, estampado, tejido, corte y largo reales de cada prenda; caída y arrugas naturales; calzado en los pies, bolso en la mano o al hombro. No añadas otras prendas ni texto. Devuelve solo la imagen, formato vertical 3:4.', 'Prova virtual. Na imagem, à esquerda está a pessoa e à direita {n} peças numeradas. Gere UMA foto realista da MESMA pessoa (mesmo rosto, cabelo, tom de pele, corpo, postura, enquadramento e fundo) usando TODAS estas peças juntas como um único conjunto, no lugar da roupa atual:\n{list}\nRespeite cor, estampa, tecido, corte e comprimento reais de cada peça; caimento e dobras naturais; calçado nos pés, bolsa na mão ou no ombro. Não adicione outras peças nem texto. Devolva só a imagem, formato vertical 3:4.', "Virtual try-on. In the image, the person is on the left and {n} numbered items are on the right. Generate ONE realistic photo of the SAME person (same face, hair, skin tone, body, pose, framing and background) wearing ALL these items together as one outfit, instead of their current clothes:\n{list}\nKeep each item's real colour, pattern, fabric, cut and length; natural drape and folds; shoes on feet, bag in hand or on shoulder. Do not add other items or text. Return only the image, vertical 3:4."],
     pickOne: ['Selecciona al menos una prenda o foto.', 'Selecione pelo menos uma peça ou foto.', 'Select at least one item or photo.']
   };
   const out = { es: {}, pt: {}, en: {} };
@@ -1413,7 +1465,7 @@ function dayView(d) {
 function tryOnPage() {
   const list = Object.values(S.tryons).sort((a, b) => (b.created || 0) - (a.created || 0));
   openPage({ title: t('tryOn'), action: `<button class="btn sm" id="toAv">${esc(t('myAvatar'))}</button>`, body: `
-    ${canTryOn() ? '' : `<p class="note">${esc(S.env === 'device' ? t('needGemini') : t('tryOnOnlyApp'))}</p>`}
+    ${S.env !== 'device' ? `<p class="note">${esc(t('tryOnOnlyApp'))}</p>` : canAutoTry() ? '' : `<p class="note">${esc(t('tryFreeInfo'))}</p>`}
     <div class="grid2" id="toGrid"><button class="tile" id="toNew"><div class="ph" style="aspect-ratio:3/4;background:var(--sf2);border:0"><div style="text-align:center;color:var(--mu);font-weight:600"><div style="font-size:34px">+</div>${esc(t('newTryOn'))}</div></div></button>
     ${list.map(x => `<button class="tile" data-to="${esc(x.id)}"><div class="ph" style="aspect-ratio:3/4" data-toimg="${esc(x.img)}"></div><div class="sub">${esc(new Date(x.created).toLocaleDateString(LOC()))}</div></button>`).join('')}</div>` }, el => {
     $$('[data-toimg]', el).forEach(async d => { const u = await getImg(d.dataset.toimg); if (u) d.innerHTML = `<img alt="" src="${esc(u)}" style="object-fit:cover">`; });
@@ -1426,7 +1478,7 @@ function avatarPage() {
   openPage({ title: t('myAvatar'), body: `<p class="muted">${esc(t('avatarHow'))}</p>
     <div class="ph" style="aspect-ratio:3/4;max-width:300px;margin:0 auto;background:var(--sf2)" id="avImg"><span class="small muted">${esc(t('noAvatar'))}</span></div>
     <div class="row" style="justify-content:center;margin-top:12px"><button class="btn" id="avCam">${ICON.camera} ${esc(t('takePhoto'))}</button><button class="btn" id="avGal">${esc(t('fromGallery'))}</button></div>
-    ${canTryOn() ? `<button class="btn ac block" id="avAi" style="margin-top:10px">${ICON.magic} ${esc(t('avatarAI'))}</button>` : ''}
+    ${canAutoTry() ? `<button class="btn ac block" id="avAi" style="margin-top:10px">${ICON.magic} ${esc(t('avatarAI'))}</button>` : ''}
     <div id="avMsg" class="small muted" style="text-align:center;margin-top:8px"></div>
     <p class="note">${esc(t('avatarPrivacy'))}</p>` }, el => {
     const show = async () => { const u = await getImg(S.profile.avatar); $('#avImg', el).innerHTML = u ? `<img alt="" src="${esc(u)}" style="object-fit:cover">` : `<span class="small muted">${esc(t('noAvatar'))}</span>`; };
@@ -1457,7 +1509,9 @@ async function tryOnRun(src) {
   const items = src.items.map(id => S.items[id]).filter(Boolean).slice(0, 8);
   openPage({ title: t('tryOn'), body: `<div class="grid2"><div class="ph" style="aspect-ratio:3/4"><img alt="" src="${esc(avatar)}" style="object-fit:cover"></div><div>${collage(items.map(i => i.id))}</div></div>
     <div id="trOut" style="margin-top:14px"></div><div id="trMsg" class="small muted" style="margin-top:6px"></div><p class="note">${esc(t('tryOnNote'))}</p>`,
-    foot: `<div class="row nowrap"><button class="btn" id="trStop" style="flex:1" disabled>${esc(t('stop'))}</button><button class="btn ac" id="trGo" style="flex:2">${ICON.magic} ${esc(t('generate'))}</button></div>` }, el => {
+    foot: `${canAutoTry() ? `<div class="row nowrap" style="margin-bottom:8px"><button class="btn" id="trStop" style="flex:1" disabled>${esc(t('stop'))}</button><button class="btn ac" id="trGo" style="flex:2">${ICON.magic} ${esc(t('generateAuto'))}</button></div>` : ''}<button class="btn ${canAutoTry() ? '' : 'pri'} block" id="trFree">${esc(t('tryFree'))}</button>` }, el => {
+    $('#trFree', el).onclick = () => tryOnManual(items, src);
+    if (!$('#trGo', el)) return;
     $('#trStop', el).onclick = () => aiCtl && aiCtl.abort();
     $('#trGo', el).onclick = async () => {
       const go = $('#trGo', el); go.disabled = true; $('#trStop', el).disabled = false;
@@ -1476,6 +1530,37 @@ Reproduce each item's real colour, pattern, material, cut and length faithfully.
       } catch (e) { $('#trOut', el).innerHTML = ''; $('#trMsg', el).textContent = aiErr(e); }
       aiCtl = null; go.disabled = false; $('#trStop', el).disabled = true;
     };
+  });
+}
+function tryPrompt(items, combined) {
+  const L = items.map((i, k) => `${k + 1}. ${t('cat_' + i.cat)}: ${itemName(i)}${i.color ? ' (' + i.color + ')' : ''}`).join('\n');
+  return t('tryPromptTxt', { n: items.length, list: L });
+}
+async function combinedImage(avatarUrl, items) {
+  const H = 1200, p = await loadImage(avatarUrl); const pw = Math.round(H * p.naturalWidth / p.naturalHeight);
+  const cols = items.length > 4 ? 2 : 1, rows = Math.ceil(items.length / cols), cell = Math.min(Math.floor(H / rows), 420), gw = cols * cell;
+  const c = document.createElement('canvas'); c.width = pw + gw + 20; c.height = H; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  x.drawImage(p, 0, 0, pw, H);
+  for (let k = 0; k < items.length; k++) { const it = items[k]; const im = await loadImage(it.cut && okImg(it.cut) ? it.cut : it.img).catch(() => null); const cx = pw + 20 + (k % cols) * cell, cy = Math.floor(k / cols) * cell;
+    if (im) { const s = Math.min((cell - 24) / im.naturalWidth, (cell - 24) / im.naturalHeight); x.drawImage(im, cx + (cell - im.naturalWidth * s) / 2, cy + (cell - im.naturalHeight * s) / 2, im.naturalWidth * s, im.naturalHeight * s); }
+    x.fillStyle = '#b0306a'; x.beginPath(); x.arc(cx + 26, cy + 26, 20, 0, 7); x.fill(); x.fillStyle = '#fff'; x.font = 'bold 22px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(String(k + 1), cx + 26, cy + 27); }
+  return c;
+}
+async function tryOnManual(items, src) {
+  const avatar = await getImg(S.profile.avatar); const c = await combinedImage(avatar, items); const url = c.toDataURL('image/jpeg', 0.9); const prompt = tryPrompt(items);
+  openPage({ title: t('tryFree'), body: `<div class="tryimg"><img alt="" src="${esc(url)}"></div>
+    <ol style="padding-left:20px;line-height:1.5">
+      <li>${esc(t('tf1'))}<div class="row" style="margin:6px 0"><button class="btn sm" id="tfCopy">${esc(t('copyPrompt'))}</button><button class="btn sm" id="tfShare">${esc(t('shareImage'))}</button></div></li>
+      <li>${esc(t('tf2'))} <a href="https://gemini.google.com/app" target="_blank" rel="noopener">gemini.google.com</a></li>
+      <li>${esc(t('tf3'))}</li>
+      <li>${esc(t('tf4'))}</li></ol>
+    <details><summary>${esc(t('seePrompt'))}</summary><pre id="tfP" style="white-space:pre-wrap;font-size:13px;background:var(--sf2);padding:10px;border-radius:10px"></pre></details>
+    <p class="note">${esc(t('tfNote'))}</p>`,
+    foot: `<button class="btn pri block" id="tfAdd">${esc(t('addResult'))}</button>` }, el => {
+    $('#tfP', el).textContent = prompt;
+    $('#tfCopy', el).onclick = async () => { try { await navigator.clipboard.writeText(prompt); toast(t('copied')); } catch { toast(t('copyManual')); } };
+    $('#tfShare', el).onclick = async () => { try { const f = new File([dataURLtoBlob(url)], 'TaciCloset-prueba.jpg', { type: 'image/jpeg' }); try { await navigator.clipboard.writeText(prompt); } catch {} if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f] }); else { const a = document.createElement('a'); a.href = url; a.download = f.name; a.click(); } } catch {} };
+    $('#tfAdd', el).onclick = () => pickFile('#fileOne', async f => { try { const cc = scaled(await loadImage(f), 1280); const imgId = 'try_' + uid(); await putImg(imgId, canvasURL(cc, 300000)); const rec = { id: uid(), created: Date.now(), items: items.map(i => i.id), outfit: src.outfit || null, day: src.day || null, img: imgId, manual: true }; S.tryons[rec.id] = rec; await saveTry(rec); toast(t('tryOnSaved')); closePage(true); tryOnPage(); } catch { toast(t('imgErr')); } });
   });
 }
 async function tryOnResult(id) {
@@ -1642,12 +1727,16 @@ function settingsPage() {
   <button class="btn pri block" id="sSave" style="margin-top:16px">${esc(t('save'))}</button>
   ${S.env === 'device' ? `<div class="sec"><h2>${esc(t('aiSection'))}</h2></div>
   <p class="small muted">${esc(t('aiKeyHelp'))}</p>
+  <label class="f" for="kProv">${esc(t('aiProvider'))}</label><select id="kProv"><option value="gemini" ${(c.prov || 'gemini') === 'gemini' ? 'selected' : ''}>Google Gemini · ${esc(t('freeLimits'))}</option><option value="openrouter" ${c.prov === 'openrouter' ? 'selected' : ''}>OpenRouter · ${esc(t('freeModels'))}</option><option value="claude" ${c.prov === 'claude' ? 'selected' : ''}>Claude · ${esc(t('paid'))}</option></select>
+  <div class="card" style="margin-top:12px"><h3>Google Gemini <span class="chip" style="min-height:24px;font-size:12px">${esc(t('recommended'))}</span></h3><p class="small muted">${esc(t('geminiUse'))}</p>
+    <label class="f" for="kG">${esc(t('apiKey'))}</label><input id="kG" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(c.gkey || '')}" placeholder="AIza...">
+    <div class="two"><div><label class="f" for="kGt">${esc(t('modelText'))}</label><input id="kGt" type="text" autocapitalize="off" value="${esc(c.gtext || 'gemini-3.1-flash-lite')}"></div><div><label class="f" for="kGi">${esc(t('modelImage'))}</label><input id="kGi" type="text" autocapitalize="off" value="${esc(c.gimg || 'gemini-3.1-flash-image')}"></div></div></div>
+  <div class="card"><h3>OpenRouter</h3><p class="small muted">${esc(t('openrouterUse'))}</p>
+    <label class="f" for="kO">${esc(t('apiKey'))}</label><input id="kO" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(c.okey || '')}" placeholder="sk-or-...">
+    <label class="f" for="kOm">${esc(t('freeModel'))}</label><div class="row nowrap"><select id="kOm">${c.omodel ? `<option value="${esc(c.omodel)}">${esc(c.omodel)}</option>` : `<option value="">—</option>`}</select><button class="btn sm" id="kOfind">${esc(t('findFree'))}</button></div></div>
   <div class="card"><h3>Claude (Anthropic)</h3><p class="small muted">${esc(t('claudeUse'))}</p>
     <label class="f" for="kC">${esc(t('apiKey'))}</label><input id="kC" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(c.key || '')}" placeholder="sk-ant-...">
     <div class="two"><div><label class="f" for="kCm">${esc(t('modelMain'))}</label><input id="kCm" type="text" autocapitalize="off" value="${esc(c.model || 'claude-sonnet-5-5')}"></div><div><label class="f" for="kCq">${esc(t('modelQuick'))}</label><input id="kCq" type="text" autocapitalize="off" value="${esc(c.quick || 'claude-haiku-5-5')}"></div></div></div>
-  <div class="card"><h3>Google Gemini</h3><p class="small muted">${esc(t('geminiUse'))}</p>
-    <label class="f" for="kG">${esc(t('apiKey'))}</label><input id="kG" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(c.gkey || '')}" placeholder="AIza...">
-    <div class="two"><div><label class="f" for="kGi">${esc(t('modelImage'))}</label><input id="kGi" type="text" autocapitalize="off" value="${esc(c.gimg || 'gemini-3.1-flash-image')}"></div><div><label class="f" for="kGt">${esc(t('modelText'))}</label><input id="kGt" type="text" autocapitalize="off" value="${esc(c.gtext || 'gemini-3.1-flash-lite')}"></div></div></div>
   <div class="row"><button class="btn pri" id="kSave">${esc(t('saveTest'))}</button><button class="btn ghost" id="kDel">${esc(t('removeKey'))}</button></div><div id="kMsg" class="small muted" style="margin-top:6px"></div>` : ''}
   <div class="sec"><h2>${esc(t('data'))}</h2></div>
   <p class="small muted">${esc(S.mode !== 'db' ? t('storageLocal') : S.env === 'device' ? t('storageDevice') : t('storageDb'))}</p>
@@ -1662,15 +1751,17 @@ function settingsPage() {
     $('#sSave', el).onclick = async () => { Object.assign(p, { lang, theme, name: $('#sName', el).value.trim(), cur: $('#sCur', el).value, style: $('#sStyle', el).value.trim(), autoBg: $('#sBg', el).checked }); await saveProfile(); applyTheme(); homeSugs = null; closePage(); renderTabs(); toast(t('saved')); };
     if ($('#kSave', el)) {
       $('#kSave', el).onclick = async () => {
-        const cfg = { key: $('#kC', el).value.trim(), model: $('#kCm', el).value.trim(), quick: $('#kCq', el).value.trim(), gkey: $('#kG', el).value.trim(), gimg: $('#kGi', el).value.trim(), gtext: $('#kGt', el).value.trim() };
+        const cfg = { prov: $('#kProv', el).value, key: $('#kC', el).value.trim(), model: $('#kCm', el).value.trim(), quick: $('#kCq', el).value.trim(), gkey: $('#kG', el).value.trim(), gimg: $('#kGi', el).value.trim(), gtext: $('#kGt', el).value.trim(), okey: $('#kO', el).value.trim(), omodel: $('#kOm', el).value };
         try { localStorage.setItem(API_LS, JSON.stringify(cfg)); } catch {}
         setupApiAI(); const m = $('#kMsg', el); const out = [];
         m.innerHTML = thinking();
         if (cfg.key) { try { await claudeCall(cfg, [{ role: 'user', content: 'Reply OK' }], {}); out.push('Claude ✓'); } catch (e) { out.push('Claude ✗ ' + aiErr(e)); } }
         if (cfg.gkey) { try { await geminiCall(cfg, [{ role: 'user', content: 'Reply OK' }], {}); out.push('Gemini ✓'); } catch (e) { out.push('Gemini ✗ ' + aiErr(e)); } }
+        if (cfg.okey) { try { await openrouterCall(cfg, [{ role: 'user', content: 'Reply OK' }], {}); out.push('OpenRouter ✓'); } catch (e) { out.push('OpenRouter ✗ ' + aiErr(e)); } }
         m.textContent = out.length ? out.join(' · ') : t('keyRemoved'); homeSugs = null;
       };
-      $('#kDel', el).onclick = () => { try { localStorage.removeItem(API_LS); } catch {} ['kC', 'kG'].forEach(i => $('#' + i, el).value = ''); setupApiAI(); $('#kMsg', el).textContent = t('keyRemoved'); };
+      $('#kOfind', el).onclick = async () => { const m = $('#kMsg', el); m.innerHTML = thinking(); try { const list = await openrouterFreeModels($('#kO', el).value.trim()); $('#kOm', el).innerHTML = list.length ? list.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('') : '<option value="">—</option>'; m.textContent = t('freeFound', { n: list.length }); } catch { m.textContent = t('wxFail'); } };
+      $('#kDel', el).onclick = () => { try { localStorage.removeItem(API_LS); } catch {} ['kC', 'kG', 'kO'].forEach(i => $('#' + i, el).value = ''); setupApiAI(); $('#kMsg', el).textContent = t('keyRemoved'); };
     }
     $('#xFile', el).onclick = async () => {
       const msg = $('#xMsg', el), wi = $('#xImg', el).checked; msg.innerHTML = thinking();

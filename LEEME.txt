@@ -1,4 +1,4 @@
-TaciCloset 2.0 — app para iPhone (sin claude.ai)
+TaciCloset 2.1 — app para iPhone (sin claude.ai)
 
 ARCHIVOS
   index.html             la app
@@ -55,21 +55,42 @@ PASO 3 — INSTALAR EN EL IPHONE (la persona que la usará)
    La primera vez descarga el modelo para quitar fondos (~40 MB, una sola vez; mejor con wifi).
 
 ====================================================================
-PASO 4 — IA (opcional, de pago por uso en tu cuenta)
+PASO 4 — IA GRATIS (opcional)
 ====================================================================
-Sin claves funcionan: armario, quitar fondo, conjuntos, calendario, ideas por tiempo y
-estadísticas. Con claves (Ajustes > Inteligencia artificial > Guardar y probar):
-  - Google Gemini  (https://aistudio.google.com > Get API key):
-      necesaria para la PRUEBA VIRTUAL con avatar; sirve también para todo lo demás.
-  - Claude (https://platform.claude.com > API Keys): opcional, para reconocer prendas,
-      estilista, color personal, silueta y maleta.
-Las claves se guardan solo en el iPhone.
+Sin ninguna clave ya funcionan gratis: armario, quitar fondo (en el iPhone), conjuntos,
+calendario, ideas de outfit según el tiempo y estadísticas.
+
+A) Google Gemini — gratis, sin tarjeta (recomendado)
+   1. Entra en https://aistudio.google.com con tu cuenta de Google.
+   2. Menú "Get API key" > "Create API key" > copia la clave (AIza...).
+      NO actives facturación si quieres que sea gratis.
+   3. En la app: Ajustes > Inteligencia artificial > Proveedor: Google Gemini >
+      pega la clave en "Google Gemini" > Guardar y probar (debe salir "Gemini ✓").
+   Activa: reconocer prendas, estilista, ideas con IA, color personal, silueta y maleta.
+   Límites diarios de uso; Google puede usar los datos del nivel gratuito para mejorar sus productos.
+
+B) OpenRouter — alternativa gratis (si Gemini no te funciona en tu país)
+   1. Crea cuenta en https://openrouter.ai > Keys > Create key (sk-or-...).
+   2. En la app: pega la clave en "OpenRouter" > "Buscar gratis" > elige un modelo >
+      Proveedor: OpenRouter > Guardar y probar.
+   Sin saldo, unas ~50 peticiones al día.
+
+C) Prueba virtual GRATIS (con la app Gemini)
+   La generación automática de imágenes por API es de pago. Modo gratis:
+   1. Prueba virtual > Mi avatar (foto de cuerpo entero).
+   2. + Nueva prueba virtual > elige prendas > "Prueba gratis con la app Gemini".
+   3. "Copiar instrucciones" y "Compartir / guardar imagen".
+   4. Abre la app Gemini (o gemini.google.com), adjunta la imagen, pega y envía.
+   5. Guarda el resultado en Fotos y en TaciCloset pulsa "Añadir resultado".
+
+D) De pago (opcional): facturación en Gemini = prueba virtual automática;
+   Claude (platform.claude.com) = textos de mayor calidad.
 
 ====================================================================
 ACTUALIZAR LA APP
 ====================================================================
 1. En GitHub: Add file > Upload files > sube el nuevo index.html (sustituye) > Commit.
-2. Abre sw.js en GitHub (lápiz) y cambia VERSION (p. ej. 2.0.0 -> 2.0.1) > Commit.
+2. Abre sw.js en GitHub (lápiz) y cambia VERSION (p. ej. 2.1.0 -> 2.1.1) > Commit.
 3. GitHub Pages / Netlify publican solos en 1–3 minutos.
 4. En el iPhone: cerrar la app y abrirla 2 veces. Los datos no se pierden.
 
