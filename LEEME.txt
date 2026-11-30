@@ -62,7 +62,7 @@ calendario, ideas de outfit según el tiempo y estadísticas.
 
 A) Google Gemini — gratis, sin tarjeta (recomendado)
    1. Entra en https://aistudio.google.com con tu cuenta de Google.
-   2. Menú "Get API key" > "Create API key" > copia la clave (AIza...).
+   2. Menú "Get API key" > "Create API key" > copia la clave (empieza por "AQ." o por "AIza"; ambas valen).
       NO actives facturación si quieres que sea gratis.
    3. En la app: Ajustes > Inteligencia artificial > Proveedor: Google Gemini >
       pega la clave en "Google Gemini" > Guardar y probar (debe salir "Gemini ✓").
