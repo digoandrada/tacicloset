@@ -1,0 +1,81 @@
+TaciCloset 2.0 — app para iPhone (sin claude.ai)
+
+ARCHIVOS
+  index.html             la app
+  manifest.webmanifest   nombre, icono, pantalla completa
+  sw.js                  funcionamiento sin conexión
+  icons/                 iconos
+  _headers, netlify.toml solo los usa Netlify (GitHub los ignora)
+
+====================================================================
+PASO 1 — GITHUB (guardar los archivos)          [desde un ordenador]
+====================================================================
+1. Entra en https://github.com y crea una cuenta gratuita (o inicia sesión).
+2. Arriba a la derecha: "+"  >  "New repository".
+   - Repository name: tacicloset
+   - Public   (GitHub Pages gratis exige repositorio público; el código no contiene datos personales)
+   - Pulsa "Create repository".
+3. En la página del repositorio pulsa "uploading an existing file".
+4. Descomprime TaciCloset.zip y arrastra TODO el contenido de la carpeta TaciCloset
+   (index.html, manifest.webmanifest, sw.js, _headers, netlify.toml, LEEME.txt y la carpeta icons).
+   Comprueba que index.html queda en la raíz (no dentro de otra carpeta).
+5. Pulsa "Commit changes".
+
+====================================================================
+PASO 2 — PUBLICAR: elige UNA opción
+====================================================================
+OPCIÓN A · GitHub Pages (gratis, sin límites para este uso)
+  1. En el repositorio: Settings > Pages.
+  2. "Build and deployment" > Source: "Deploy from a branch".
+  3. Branch: main   Carpeta: / (root)   > Save.
+  4. Espera 1–3 minutos. La dirección será:
+        https://TU-USUARIO.github.io/tacicloset/
+
+OPCIÓN B · Netlify (conectado al repositorio de GitHub)
+  1. Entra en https://app.netlify.com y regístrate con "Sign up with GitHub".
+  2. "Add new project" (o "Add new site") > "Import an existing project" > GitHub.
+  3. Autoriza a Netlify y elige el repositorio "tacicloset".
+  4. Build command: (vacío)   Publish directory: .   > "Deploy".
+  5. Al terminar te da una dirección tipo https://nombre-aleatorio.netlify.app
+     Para cambiarla: Project configuration > Change project name > "tacicloset"
+        -> https://tacicloset.netlify.app (si el nombre está libre)
+  Nota: el plan gratuito de Netlify funciona con créditos mensuales y cada publicación
+  consume créditos. Para uso personal sobra, pero GitHub Pages no tiene ese límite.
+  (Netlify Drop sin cuenta borra el sitio en ~1 hora si no lo reclamas.)
+
+====================================================================
+PASO 3 — INSTALAR EN EL IPHONE (la persona que la usará)
+====================================================================
+1. Abrir la dirección en SAFARI.
+2. Botón Compartir (cuadrado con flecha) > "Añadir a pantalla de inicio" > Añadir.
+3. Abrir SIEMPRE desde el icono TaciCloset (no desde Safari).
+4. Engranaje (Ajustes): idioma, apariencia, nombre, moneda, estilo y UBICACIÓN
+   (para el tiempo real y las ideas de outfit). Guardar.
+5. Primera prenda: botón + > Añadir prendas > Hacer foto / Galería.
+   La primera vez descarga el modelo para quitar fondos (~40 MB, una sola vez; mejor con wifi).
+
+====================================================================
+PASO 4 — IA (opcional, de pago por uso en tu cuenta)
+====================================================================
+Sin claves funcionan: armario, quitar fondo, conjuntos, calendario, ideas por tiempo y
+estadísticas. Con claves (Ajustes > Inteligencia artificial > Guardar y probar):
+  - Google Gemini  (https://aistudio.google.com > Get API key):
+      necesaria para la PRUEBA VIRTUAL con avatar; sirve también para todo lo demás.
+  - Claude (https://platform.claude.com > API Keys): opcional, para reconocer prendas,
+      estilista, color personal, silueta y maleta.
+Las claves se guardan solo en el iPhone.
+
+====================================================================
+ACTUALIZAR LA APP
+====================================================================
+1. En GitHub: Add file > Upload files > sube el nuevo index.html (sustituye) > Commit.
+2. Abre sw.js en GitHub (lápiz) y cambia VERSION (p. ej. 2.0.0 -> 2.0.1) > Commit.
+3. GitHub Pages / Netlify publican solos en 1–3 minutos.
+4. En el iPhone: cerrar la app y abrirla 2 veces. Los datos no se pierden.
+
+====================================================================
+COPIAS DE SEGURIDAD
+====================================================================
+Ajustes > Datos > Exportar copia (con fotos) > Guardar en Archivos / iCloud Drive.
+Restaurar u otro iPhone: Importar copia.
+Si se borra el icono de la pantalla de inicio, se borran los datos.
